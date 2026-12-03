@@ -354,6 +354,25 @@ extern "C"
     extern int tiny_fd_get_tx_data(tiny_fd_handle_t handle, void *data, int len, uint32_t timeout);
 
     /**
+     * @brief runs tx processing like tiny_fd_get_tx_data() and reports the next wake-up delay.
+     *
+     * Runs tx processing like tiny_fd_get_tx_data() and reports the next wake-up delay.
+     * All state changes caused by time only (I-frame retransmission, keep alive, link loss,
+     * connection retry) happen inside this call, so a caller that replaces its polling loop
+     * with a timer must re-enter this function when the reported delay elapses or an event fires.
+     *
+     * @param handle handle of full-duplex protocol
+     * @param data pointer to buffer to fill with tx data
+     * @param len maximum size of specified buffer
+     * @param timeout in milliseconds to wait for the data to be ready for sending
+     * @param next_delay_ms receives the delay until the next time driven transition, or NULL:
+     *                      0 means "call again at once", UINT32_MAX means "event driven only"
+     * @return number of bytes written to specified buffer
+     */
+    extern int tiny_fd_get_tx_data_ex(tiny_fd_handle_t handle, void *data, int len, uint32_t timeout,
+                                       uint32_t *next_delay_ms);
+
+    /**
      * @brief sends tx data to the communication channel via user callback `write_func()`.
      *
      * Sends tx data to the communication channel via user callback `write_func()`.

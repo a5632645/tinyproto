@@ -67,6 +67,68 @@ static inline uint32_t __time_passed_since_last_marker_seen(tiny_fd_handle_t han
 
 ///////////////////////////////////////////////////////////////////////////////
 
+static inline uint32_t __time_left(uint32_t now, uint32_t stamp, uint32_t span)
+{
+    uint32_t passed = (uint32_t)(now - stamp);
+    return passed >= span ? 0 : span - passed;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+static uint32_t __next_tx_delay(tiny_fd_handle_t handle, uint8_t peer)
+{
+    if ( handle->peers[peer].addr == HDLC_INVALID_PEER_INDEX )
+    {
+        return 0;
+    }
+    uint32_t now = tiny_millis();
+    uint32_t delay = UINT32_MAX;
+    tiny_mutex_lock(&handle->frames.mutex);
+    if ( handle->peers[peer].state == TINY_FD_STATE_CONNECTED ||
+         handle->peers[peer].state == TINY_FD_STATE_DISCONNECTING )
+    {
+        if ( __i_queue_control_has_unconfirmed_frames(&handle->peers[peer].i_queue_control) &&
+             __all_frames_are_sent(&handle->peers[peer].i_queue_control) )
+        {
+            uint32_t retry = __time_left(now, handle->peers[peer].last_sent_i_ts, handle->retry_timeout);
+            if ( retry < delay )
+            {
+                delay = retry;
+            }
+        }
+        uint32_t keep_alive = __time_left(now, handle->peers[peer].last_sent_frame_ts, handle->ka_timeout);
+        if ( keep_alive < delay )
+        {
+            delay = keep_alive;
+        }
+        if ( !handle->peers[peer].ka_confirmed )
+        {
+            uint32_t lost = __time_left(now, handle->peers[peer].last_received_frame_ts, handle->ka_timeout * 2);
+            if ( lost < delay )
+            {
+                delay = lost;
+            }
+        }
+    }
+    else
+    {
+        delay = __time_left(now, handle->peers[peer].last_received_frame_ts, handle->retry_timeout);
+    }
+    if ( __is_primary_station( handle ) )
+    {
+        // Conservative: may wake early while the marker is held, never late.
+        uint32_t marker = __time_left(now, handle->last_marker_ts, handle->retry_timeout);
+        if ( marker < delay )
+        {
+            delay = marker;
+        }
+    }
+    tiny_mutex_unlock(&handle->frames.mutex);
+    return delay;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 static void __switch_to_connected_state(tiny_fd_handle_t handle, uint8_t peer)
 {
     if ( handle->peers[peer].state != TINY_FD_STATE_CONNECTED )
@@ -662,7 +724,7 @@ static void tiny_fd_disconnected_check_idle_timeout(tiny_fd_handle_t handle, uin
 
 ///////////////////////////////////////////////////////////////////////////////
 
-int tiny_fd_get_tx_data(tiny_fd_handle_t handle, void *data, int len, uint32_t timeout)
+int tiny_fd_get_tx_data_ex(tiny_fd_handle_t handle, void *data, int len, uint32_t timeout, uint32_t *next_delay_ms)
 {
     // TODO: !!!!!
     // We cannot generate data forever, and we should return result as soon as possible
@@ -760,7 +822,20 @@ int tiny_fd_get_tx_data(tiny_fd_handle_t handle, void *data, int len, uint32_t t
             repeat = true;
         }
     }
+    if ( next_delay_ms != NULL )
+    {
+        // A full buffer means frames are still queued: ask the caller to come back at once.
+        *next_delay_ms = result < 0 ? UINT32_MAX
+                                    : (result >= len ? 0 : __next_tx_delay(handle, handle->next_peer));
+    }
     return result;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+int tiny_fd_get_tx_data(tiny_fd_handle_t handle, void *data, int len, uint32_t timeout)
+{
+    return tiny_fd_get_tx_data_ex(handle, data, len, timeout, NULL);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
